@@ -26,8 +26,10 @@ async def food_analyzer_node(state: CalorieTrackerState):
         "בסוף התהליך, החזר פלט מסוכם ומובנה."
     )
 
-    user_message = state["messages"][-1].content
-    content_list = [{"type": "text", "text": f"{system_prompt}\n\nקלט המשתמש: {user_message}"}]
+    user_messages = [m for m in state["messages"] if isinstance(m, HumanMessage)]
+    last_user_msg = user_messages[-1] if user_messages else state["messages"][-1]
+
+    content_list = [{"type": "text", "text": f"{system_prompt}\n\nקלט המשתמש: {user_messages}"}]
 
     # בדיקת קיומה של תמונה ב-State והמרתה ל-Data URI מאובטח
     if state.get("current_image_path") and os.path.exists(state["current_image_path"]):
@@ -51,7 +53,10 @@ async def food_analyzer_node(state: CalorieTrackerState):
         except Exception as e:
             print(f"❌ שגיאה בעיבוד התמונה ל-Base64: {e}")
 
-    response = await llm_with_tools.ainvoke([HumanMessage(content=content_list)])
+    response = await llm_with_tools.ainvoke(([
+        SystemMessage(content=system_prompt),
+        last_user_msg
+    ]))
 
     if response.tool_calls:
         for tool_call in response.tool_calls:
@@ -63,21 +68,35 @@ async def food_analyzer_node(state: CalorieTrackerState):
                 content_list.append({"type": "text", "text": f"תוצאת בדיקה ממאגר המזון: {tool_result}"})
 
     structured_llm = llm.with_structured_output(MealAnalysis)
-    analysis_result = await structured_llm.ainvoke([HumanMessage(content=content_list)])
+    analysis: MealAnalysis = await structured_llm.ainvoke([
+        SystemMessage(content=system_prompt),
+        last_user_msg
+    ])
 
-    summary_text = f"ארוחה נרשמה בהצלחה ביומן:\n"
-    for item in analysis_result.items:
-        summary_text += f"• {item.name} -> {item.calories} קלוריות\n"
-    summary_text += f"\n🔥 **סך הכל ארוחה:** {analysis_result.total_calories} קלוריות."
+    total_calories = analysis.total_calories
+    items_summary = []
 
-    new_consumed = state["consumed_today"] + analysis_result.total_calories
 
-    if state["target_calories"] > 0:
-        remaining = state["target_calories"] - new_consumed
-        summary_text += f"\n📊 נשאר לך לצרוך היום כדי לעמוד בגירעון: **{remaining}** קלוריות."
+    for item in analysis.items:
+        items_summary.append(f"• {item.name} (~{item.estimated_weight_g} גרם): {item.calories} קק\"ל")
 
+    current_consumed = state.get("consumed_today", 0)
+    new_consumed = current_consumed + total_calories
+
+    target = state.get("target_calories", 0)
+    remaining = target - new_consumed if target > 0 else 0
+
+
+    items_text = "\n".join(items_summary) if items_summary else "• לא זוהו פריטים מוגדרים."
+    summary_text = (
+        f"הארוחה נרשמה בהצלחה ביומן: 🍽️\n\n"
+        f"{items_text}\n\n"
+        f"🔥 **סך הכל ארוחה זו:** {total_calories} קלוריות.\n"
+        f"📊 **סה\"כ נצרך היום:** {new_consumed} קלוריות.\n"
+        f"🎯 **נותר ליעד הגירעון:** {remaining} קלוריות."
+    )
     return {
-        "messages": [AIMessage(content=summary_text)],
+        "messages": [AIMessage(content=summary_text, name="FoodAnalyzer")],
         "consumed_today": new_consumed,
         "current_image_path": None,
         "next_agent": "FINISH"

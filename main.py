@@ -3,9 +3,10 @@ import os
 import asyncio
 from langchain_core.messages import HumanMessage
 from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver  # Checkpointer אסינכרוני
 from dotenv import load_dotenv
 
-# טעינת משתני סביבה מה-.env המקומי
+# טעינת משתני סביבה
 load_dotenv()
 GOOGLE_KEY = os.getenv("GOOGLE_KEY")
 if not GOOGLE_KEY:
@@ -15,16 +16,15 @@ if not GOOGLE_KEY:
 os.environ["GEMINI_API_KEY"] = GOOGLE_KEY
 os.environ["GOOGLE_API_KEY"] = GOOGLE_KEY
 
-# ייבוא הרכיבים מהקבצים שפצלנו
+# ייבוא הרכיבים המודולריים
 from states import CalorieTrackerState
 from agents.supervisor import supervisor_node
 from agents.profile_agent import profile_agent_node
 from agents.food_analyzer import food_analyzer_node
 
-# בניית הגרף
+# 1. בניית ה-Graph
 workflow = StateGraph(CalorieTrackerState)
 
-# רישום הצמתים
 workflow.add_node("Supervisor", supervisor_node)
 workflow.add_node("Profile", profile_agent_node)
 workflow.add_node("FoodAnalyzer", food_analyzer_node)
@@ -36,79 +36,87 @@ def graph_router(state: CalorieTrackerState):
     return state["next_agent"]
 
 
-workflow.add_conditional_edges("Supervisor", graph_router,
-                               {"Profile": "Profile", "FoodAnalyzer": "FoodAnalyzer", "FINISH": END})
+workflow.add_conditional_edges(
+    "Supervisor",
+    graph_router,
+    {"Profile": "Profile", "FoodAnalyzer": "FoodAnalyzer", "FINISH": END}
+)
 workflow.add_edge("Profile", "Supervisor")
 workflow.add_edge("FoodAnalyzer", "Supervisor")
 
-app = workflow.compile()
 
-
+# 2. לולאת השיחה עם זיכרון שמור בדיסק
 async def main():
     print("\n====================================================")
-    print("🍏 ברוכים הבאים לאפליקציית מעקב הגירעון הקלורי המודולרית!")
-    print("• פקודות מיוחדות: 'exit' ליציאה.")
-    print("• כדי לנתח תמונה: הקלידו את נתיב הקובץ המלא (למשל: C:\\temp\\meal.jpg)")
+    print("🍏 אפליקציית מעקב קלורי עם זיכרון שמור (SQLite Persistent)")
+    print("• הנתונים והשיחה יישמרו אוטומטית גם שתסגור ותפתח מחדש!")
     print("====================================================\n")
 
-    # אתחול ה-State הראשוני עם ערכים ריקים
-    state: CalorieTrackerState = {
-        "messages": [],
-        "user_profile": None,
-        "tdee": 0,
-        "target_calories": 0,
-        "consumed_today": 0,
-        "current_image_path": None,
-        "next_agent": ""
-    }
+    # חיבור למסד הנתונים המקומי SQLite
+    async with AsyncSqliteSaver.from_conn_string("checkpoints.sqlite") as memory:
 
-    while True:
-        try:
-            # הדפסת שורת סטטוס קלורי מהירה בראש כל סבב
-            if state["target_calories"] > 0:
-                remaining = state["target_calories"] - state["consumed_today"]
-                print(
-                    f"📊 [סטטוס יומי] נצרך: {state['consumed_today']}/{state['target_calories']} קלוריות | נותר לגירעון: {remaining} קלוריות")
-            else:
-                print("👤 [סטטוס] פרופיל: טרם הוגדר (הזינו נתונים פיזיים כדי לחשב יעד)")
+        # קימפול הגרף יחד עם מנגנון הזיכרון
+        app = workflow.compile(checkpointer=memory)
 
-            # קבלת קלט מהמשתמש בצורה אסינכרונית שלא חוסמת את ה-Event Loop
-            loop = asyncio.get_event_loop()
-            user_input = await loop.run_in_executor(None, input, "אתם: ")
+        # הגדרת מזהה שיחה/משתמש קבוע
+        config = {"configurable": {"thread_id": "user_hanoch"}}
 
-            if user_input.lower() == 'exit':
-                print("להתראות ובהצלחה בגירעון!")
-                break
+        while True:
+            try:
+                current_state = await app.aget_state(config)
+                values = current_state.values if current_state else {}
 
-            if not user_input.strip():
-                continue
+                target = values.get("target_calories", 0)
+                consumed = values.get("consumed_today", 0)
 
-            # בדיקה חכמה: האם קלט המשתמש הוא נתיב לתמונה קיימת בדיסק?
-            # אנחנו מורידים גרשיים אם המשתמש גרר את הקובץ לטרמינל
-            clean_input = user_input.strip().strip('"').strip("'")
+                if target > 0:
+                    remaining = target - consumed
+                    print(f"\n📊 [סטטוס יומי] נצרך: {consumed}/{target} קלוריות | נותר: {remaining} קלוריות")
+                else:
+                    print("\n👤 [סטטוס] טרם הוגדר פרופיל.")
 
-            if os.path.exists(clean_input) and clean_input.lower().endswith(('.png', '.jpg', '.jpeg', '.webp')):
-                print(f"📸 המערכת זיהתה שהעלתם תמונה! נתיב: {clean_input}")
-                state["current_image_path"] = clean_input
-                # נבקש מהמשתמש להוסיף תיאור קצר או פשוט להגיד למודל לנתח
-                text_description = await loop.run_in_executor(None, input,
-                                                              "הוסיפו תיאור (או לחצו Enter לניתוח ויזואלי בלבד): ")
-                user_message_content = text_description.strip() if text_description.strip() else "נתח את המזון שבתמונה המצורפת."
-            else:
-                user_message_content = user_input
+                loop = asyncio.get_event_loop()
+                user_input = await loop.run_in_executor(None, input, "\nאתם: ")
 
-            # הזרקת ההודעה החדשה לתוך מערך ההודעות של ה-State
-            state["messages"].append(HumanMessage(content=user_message_content))
+                if user_input.lower() == 'exit':
+                    print("נתונים נשמרו בהצלחה ב-DB. להתראות!")
+                    break
 
-            # הרצת הגרף המודולרי שלנו
-            state = await app.ainvoke(state)
+                if not user_input.strip():
+                    continue
 
-            # הדפסת התשובה האחרונה של הסוכן שנבחר על ידי ה-Supervisor
-            print(f"\n🤖 עוזר תזונה: {state['messages'][-1].content}\n")
-            print("-" * 60)
+                # בדיקת תמונה
+                clean_input = user_input.strip().strip('"').strip("'")
+                image_path = None
+                if os.path.exists(clean_input) and clean_input.lower().endswith(('.png', '.jpg', '.jpeg', '.webp')):
+                    print(f"📸 זיהוי תמונה: {clean_input}")
+                    image_path = clean_input
+                    text_desc = await loop.run_in_executor(None, input, "הוסף תיאור (או Enter): ")
+                    user_msg = text_desc.strip() if text_desc.strip() else "נתח את המזון בתמונה."
+                else:
+                    user_msg = user_input
 
-        except Exception as e:
-            print(f"❌ [שגיאה במערכת]: {e}")
+                existing_msgs = values.get("messages", [])
+                initial_msg_count = len(existing_msgs)
+
+                input_payload = {
+                    "messages": [HumanMessage(content=user_msg)],
+                    "current_image_path": image_path
+                }
+
+                # הרצת הגרף – LangGraph שומר אוטומטית ל-SQLite בעזרת ה-config
+                final_state = await app.ainvoke(input_payload, config=config)
+
+                all_msgs = final_state.get("messages", [])
+                new_agent_replies = all_msgs[initial_msg_count + 1:]
+
+                for msg in new_agent_replies:
+                    sender = getattr(msg, "name", None) or "עוזר תזונה"
+                    print(f"\n🤖 [{sender}]: {msg.content}")
+                print("-" * 60)
+
+            except Exception as e:
+                print(f"❌ [שגיאה במערכת]: {e}")
 
 
 if __name__ == "__main__":

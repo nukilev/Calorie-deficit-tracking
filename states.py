@@ -4,12 +4,12 @@ from langchain_core.messages import BaseMessage
 
 # סכמה עבור פרופיל המשתמש
 class UserProfileSchema(BaseModel):
-    age: int = Field(description="גיל המשתמש בשנים")
-    gender: Literal["male", "female"] = Field(description="מגדר המשתמש - male או female")
-    height_cm: int = Field(description="גובה המשתמש בסנטימטרים")
-    weight_kg: float = Field(description="משקל המשתמש הנוכחי בקילוגרמים")
-    activity_level: Literal["sedentary", "lightly_active", "moderately_active", "very_active"] = Field(
-        description="רמת פעילות: sedentary, lightly_active, moderately_active, very_active"
+    age: Optional[int] = Field(None, description="גיל המשתמש בשנים")
+    gender: Optional[Literal["male", "female"]] = Field(None, description="מגדר המשתמש - male או female")
+    height_cm: Optional[int] = Field(None, description="גובה המשתמש בסנטימטרים")
+    weight_kg: Optional[float] = Field(None, description="משקל המשתמש הנוכחי בקילוגרמים")
+    activity_level: Optional[Literal["sedentary", "lightly_active", "moderately_active", "very_active"]] = Field(
+        None, description="רמת פעילות: sedentary, lightly_active, moderately_active, very_active"
     )
 
 # סכמות עבור ניתוח המזון
