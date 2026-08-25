@@ -1,24 +1,23 @@
-
+# agents/supervisor.py
 from typing import Literal
 from pydantic import BaseModel, Field
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import SystemMessage, trim_messages
 from langchain_google_genai import ChatGoogleGenerativeAI
 from states import CalorieTrackerState
 
-
 class RoutingDecision(BaseModel):
     reasoning: str = Field(
-        description="ניתוח מצב: מה המשתמש ביקש בהודעתו האחרונה, אילו סוכנים (Profile / FoodAnalyzer) כבר ענו עליה בהמשך השיחה, ומה חסר."
+        description="ניתוח מצב: מה המשתמש ביקש בהודעתו האחרונה, אילו סוכנים כבר ענו, ומה נשאר לבצע."
     )
     next: Literal["Profile", "FoodAnalyzer", "FINISH"] = Field(
-        description="הסוכן הבא בתור לביצוע, או FINISH אם אין עוד פעולות לבצע."
+        description="הסוכן הבא בתור לביצוע, או FINISH אם הכל טופל."
     )
-
 
 async def supervisor_node(state: CalorieTrackerState):
     print("\n🧠 [Supervisor]: בוחן את תמונת המצב ומכריע...")
 
     llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0.0)
+    structured_llm = llm.with_structured_output(RoutingDecision)
 
     system_prompt = (
         "אתה מנהל עבודה במערכת מעקב תזונה מבוססת סוכנים.\n"
@@ -30,8 +29,15 @@ async def supervisor_node(state: CalorieTrackerState):
         "4. אם כל חלקי הבקשה של המשתמש טופלו כבר -> החזר FINISH מיד."
     )
 
-    structured_llm = llm.with_structured_output(RoutingDecision)
-    decision = await structured_llm.ainvoke([SystemMessage(content=system_prompt)] + state["messages"])
+    recent_messages = trim_messages(
+        state.get("messages", []),
+        max_tokens=4,
+        token_counter=len,
+        strategy="last",
+        start_on="human"
+    )
+
+    decision = await structured_llm.ainvoke([SystemMessage(content=system_prompt)] + recent_messages)
 
     print(f"💭 [Supervisor נימוק]: {decision.reasoning}")
     print(f"👉 [Supervisor החלטה]: {decision.next}")

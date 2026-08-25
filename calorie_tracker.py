@@ -4,12 +4,12 @@ from typing import Annotated, Literal, TypedDict, Optional
 from pydantic import BaseModel, Field
 from PIL import Image
 from langchain_core.messages import HumanMessage, AIMessage, BaseMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
+#from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
-from dotenv import load_dotenv
-
-load_dotenv()
+#from dotenv import load_dotenv
+from utils.llm import get_agent_llm
+#load_dotenv()
 
 GOOGLE_KEY = os.getenv("GOOGLE_KEY")
 os.environ["GEMINI_API_KEY"] = GOOGLE_KEY
@@ -51,7 +51,7 @@ class CalorieTrackerState(TypedDict):
     current_image_path: Optional[str]  # נתיב לקובץ תמונה (אם המשתמש העלה צילום של אוכל)
     next_agent: str
 
-llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", google_api_key=GOOGLE_KEY, temperature=0.1)
+llm = get_agent_llm(model_name="claude-opus-4-8", temperature=0.1)
 
 
 def calculate_local_tdee(profile: dict) -> tuple[int, int]:
